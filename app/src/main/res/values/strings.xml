@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Macro Toques</string>
+    <string name="a11y_desc">Muestra un panel flotante para grabar tus toques y gestos como macros y reproducirlos. Necesita poder realizar gestos en pantalla. No lee el contenido de las apps.</string>
+</resources>
