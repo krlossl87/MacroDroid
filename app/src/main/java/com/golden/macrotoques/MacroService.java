@@ -3,6 +3,7 @@ package com.golden.macrotoques;
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.GestureDescription;
 import android.annotation.SuppressLint;
+import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.Path;
 import android.graphics.PixelFormat;
@@ -77,6 +78,8 @@ public class MacroService extends AccessibilityService {
     protected void onServiceConnected() {
         super.onServiceConnected();
         instance = this;
+        AppLog.init(this);
+        AppLog.d("Servicio conectado (API " + Build.VERSION.SDK_INT + ", " + Build.MODEL + ")");
         wm = (WindowManager) getSystemService(WINDOW_SERVICE);
         store = new MacroStore(this);
         showPanel();
@@ -173,7 +176,11 @@ public class MacroService extends AccessibilityService {
 
         btnRec.setOnClickListener(v -> {
             if (state == State.RECORDING) stopRecording();
-            else if (state == State.IDLE) startRecording();
+            else if (state == State.IDLE) {
+                String rid = armedReplaceId;
+                armedReplaceId = null;
+                startRecording(rid);
+            }
         });
         btnPlay.setOnClickListener(v -> {
             if (state == State.PLAYING) stopPlayback();
@@ -261,8 +268,13 @@ public class MacroService extends AccessibilityService {
             String rep = playMacro.repeat == 0 ? "∞" : String.valueOf(playMacro.repeat);
             txt = "▶ " + playMacro.name + "  " + (playLoop + 1) + "/" + rep + "  (Vol‑ para)";
         } else {
-            Macro m = store.getSelectedOrLatest();
-            txt = m == null ? "Sin macros" : m.name;
+            Macro armed = armedReplaceId != null ? store.load(armedReplaceId) : null;
+            if (armed != null) {
+                txt = "● regrabará: " + armed.name;
+            } else {
+                Macro m = store.getSelectedOrLatest();
+                txt = m == null ? "Sin macros" : m.name;
+            }
         }
         tvName.setText(txt);
     }
@@ -353,19 +365,43 @@ public class MacroService extends AccessibilityService {
     // Grabación
     // =====================================================================
 
+    /** Si no es null, la grabación reemplaza los gestos de este perfil (regrabar). */
+    private String recReplaceId;
+    /** Secuencia del pase actual (para descartar callbacks viejos). */
+    private int passSeq;
+    /** Si la capa recibe nuestro propio gesto inyectado, pasamos a quitarla por completo en cada pase. */
+    private boolean removeModeForPass;
+    private boolean warnedDispatchFail;
+
+    /** Perfil que se va a regrabar con el próximo ● del panel. */
+    private String armedReplaceId;
+
+    /** Desde el editor: el próximo ● del panel regraba este perfil. */
+    public void armReRecord(String id) {
+        armedReplaceId = id;
+        if (!isPanelVisible()) showPanel();
+        refreshPanel();
+        AppLog.d("REC armado para regrabar " + id);
+    }
+
     @SuppressLint("ClickableViewAccessibility")
-    private void startRecording() {
+    private void startRecording(String replaceId) {
+        if (state != State.IDLE) return;
         closeList();
         state = State.RECORDING;
+        recReplaceId = replaceId;
         recMacro = new Macro();
         DisplayMetrics dm = screenMetrics();
         recMacro.screenW = dm.widthPixels;
         recMacro.screenH = dm.heightPixels;
         recStart = SystemClock.uptimeMillis();
         passingThrough = false;
+        warnedDispatchFail = false;
+        AppLog.d("REC inicio " + dm.widthPixels + "x" + dm.heightPixels
+                + (replaceId != null ? " (regrabar)" : "") + " modoQuitar=" + removeModeForPass);
 
         capture = new View(this);
-        capture.setBackgroundColor(0x14F43F5E); // leve tinte rojo = grabando
+        capture.setBackgroundColor(COLOR_REC_IDLE);
         capture.setOnTouchListener((v, e) -> {
             onCaptureTouch(e);
             return true;
@@ -387,12 +423,22 @@ public class MacroService extends AccessibilityService {
         wm.addView(capture, captureLp);
         bringPanelToFront();
         refreshPanel();
-        toast("Grabando. Usá el teléfono normalmente; tocá ■ para terminar.");
+        toast("Grabando: hacé cada toque y esperá a que la app responda. ■ para terminar.");
     }
 
+    private static final int COLOR_REC_IDLE = 0x14F43F5E;   // tinte rojo: listo para el próximo toque
+    private static final int COLOR_REC_BUSY = 0x1438BDF8;   // tinte celeste: pasando el toque a la app
+
     private void onCaptureTouch(MotionEvent e) {
-        if (passingThrough) return;
-        // Coordenadas de pantalla: offset entre raw y local (la capa está en 0,0 pero por las dudas)
+        if (passingThrough) {
+            // Nos llegó un toque mientras re-inyectábamos: casi seguro es nuestro propio gesto
+            // que la capa no dejó pasar. A partir de ahora quitamos la capa en cada pase.
+            if (e.getActionMasked() == MotionEvent.ACTION_DOWN && !removeModeForPass) {
+                removeModeForPass = true;
+                AppLog.d("REC la capa recibió el gesto inyectado -> paso a modo 'quitar capa'");
+            }
+            return;
+        }
         float offX = e.getRawX() - e.getX();
         float offY = e.getRawY() - e.getY();
 
@@ -420,15 +466,14 @@ public class MacroService extends AccessibilityService {
                 curGesture = null;
                 break;
             default:
-                // Multi-toque: solo se graba el primer dedo.
-                break;
+                break; // multi-toque: solo el primer dedo
         }
     }
 
     private void addPoint(float x, float y, long t, boolean force) {
         float[] last = curGesture.points.get(curGesture.points.size() - 1);
         float dx = x - last[0], dy = y - last[1];
-        if (!force && dx * dx + dy * dy < 9f) return; // descarta micro-movimientos (<3 px)
+        if (!force && dx * dx + dy * dy < 9f) return;
         if (t <= last[2]) t = (long) last[2] + 1;
         curGesture.points.add(new float[]{x, y, t});
     }
@@ -436,7 +481,6 @@ public class MacroService extends AccessibilityService {
     private void finishGesture() {
         final Macro.Gesture g = curGesture;
         curGesture = null;
-        // Un toque sin movimiento: dejamos solo inicio y fin en el mismo punto.
         if (isStationary(g)) {
             float[] first = g.points.get(0);
             float[] last = g.points.get(g.points.size() - 1);
@@ -446,27 +490,60 @@ public class MacroService extends AccessibilityService {
         }
         recMacro.gestures.add(g);
         refreshPanel();
+        float[] p0 = g.points.get(0);
+        AppLog.d("REC #" + recMacro.gestures.size() + " " + describe(g) + " en ("
+                + Math.round(p0[0]) + "," + Math.round(p0[1]) + ") dur=" + g.duration() + "ms");
 
-        // Dejar pasar el gesto a la app de abajo: la capa deja de recibir toques
-        // y re-inyectamos el mismo gesto.
+        // --- pasar el gesto a la app de abajo ---
         passingThrough = true;
-        captureLp.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
-        safeUpdate(capture, captureLp);
+        final int seq = ++passSeq;
+        final boolean removeMode = removeModeForPass;
+        if (removeMode) {
+            if (capture != null && capture.isAttachedToWindow()) wm.removeViewImmediate(capture);
+        } else {
+            captureLp.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+            capture.setBackgroundColor(COLOR_REC_BUSY);
+            safeUpdate(capture, captureLp);
+        }
+        final long t0 = SystemClock.uptimeMillis();
+        // Esperar a que el sistema aplique el cambio de ventana antes de inyectar
         h.postDelayed(() -> {
-            GestureDescription gd = buildGesture(g, 1f, 1f);
+            if (seq != passSeq || state != State.RECORDING) return;
+            GestureDescription gd = buildGesture(g, 1f, 1f, 1f);
             boolean ok = gd != null && dispatchGesture(gd, new GestureResultCallback() {
                 @Override
                 public void onCompleted(GestureDescription d) {
-                    h.postDelayed(MacroService.this::restoreCapture, 60);
+                    AppLog.d("REC pase OK (" + (SystemClock.uptimeMillis() - t0) + "ms)");
+                    h.postDelayed(() -> restoreCapture(seq), 50);
                 }
 
                 @Override
                 public void onCancelled(GestureDescription d) {
-                    h.postDelayed(MacroService.this::restoreCapture, 60);
+                    AppLog.d("REC pase CANCELADO por el sistema");
+                    h.postDelayed(() -> restoreCapture(seq), 50);
                 }
             }, null);
-            if (!ok) restoreCapture();
-        }, 40);
+            if (!ok) {
+                AppLog.d("REC dispatchGesture devolvió false");
+                if (!warnedDispatchFail) {
+                    warnedDispatchFail = true;
+                    toast("Android rechazó el gesto. Revisá que el servicio tenga permiso para realizar gestos.");
+                }
+                restoreCapture(seq);
+            }
+        }, 80);
+        // Vigilante: si el sistema nunca avisa, restauramos igual (evita pantalla congelada)
+        h.postDelayed(() -> {
+            if (seq == passSeq && passingThrough) {
+                AppLog.d("REC vigilante: sin respuesta del sistema, restauro la capa");
+                restoreCapture(seq);
+            }
+        }, 80 + g.duration() + 1500);
+    }
+
+    private static String describe(Macro.Gesture g) {
+        if (isStationary(g)) return g.duration() >= 450 ? "toque largo" : "toque";
+        return "deslizamiento";
     }
 
     private static boolean isStationary(Macro.Gesture g) {
@@ -478,35 +555,72 @@ public class MacroService extends AccessibilityService {
         return true;
     }
 
-    private void restoreCapture() {
+    private void restoreCapture(int seq) {
+        if (seq != passSeq) return;
         passingThrough = false;
         if (state != State.RECORDING || capture == null) return;
-        captureLp.flags &= ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
-        safeUpdate(capture, captureLp);
+        if (!capture.isAttachedToWindow()) {
+            captureLp.flags &= ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+            capture.setBackgroundColor(COLOR_REC_IDLE);
+            wm.addView(capture, captureLp);
+            bringPanelToFront();
+        } else {
+            captureLp.flags &= ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+            capture.setBackgroundColor(COLOR_REC_IDLE);
+            safeUpdate(capture, captureLp);
+        }
     }
 
     private void stopRecording() {
         if (state != State.RECORDING) return;
         state = State.IDLE;
+        passSeq++;
         removeCapture();
         Macro m = recMacro;
         recMacro = null;
+        String replaceId = recReplaceId;
+        recReplaceId = null;
         if (m == null || m.gestures.isEmpty()) {
+            AppLog.d("REC fin sin gestos");
             toast("No se grabó ningún toque");
             refreshPanel();
             return;
         }
-        // Normalizar: el primer gesto arranca a los 300 ms
         long shift = m.gestures.get(0).start - 300;
         for (Macro.Gesture g : m.gestures) g.start -= shift;
-        m.name = "Macro " + new SimpleDateFormat("dd/MM HH:mm:ss", Locale.getDefault()).format(new Date());
+
+        Macro target = replaceId != null ? store.load(replaceId) : null;
+        if (target != null) {
+            target.gestures.clear();
+            target.gestures.addAll(m.gestures);
+            target.screenW = m.screenW;
+            target.screenH = m.screenH;
+            m = target;
+        } else {
+            m.name = "Macro " + new SimpleDateFormat("dd/MM HH:mm", Locale.getDefault()).format(new Date());
+        }
         if (store.save(m)) {
             store.setSelectedId(m.id);
-            toast("Guardada: " + m.name + " (" + m.gestures.size() + " gestos)");
+            AppLog.d("REC guardada '" + m.name + "' con " + m.gestures.size() + " gestos");
+            openEditor(m.id, target == null);
         } else {
-            toast("Error al guardar la macro");
+            AppLog.d("REC ERROR al guardar (¿almacenamiento lleno?)");
+            toast("Error al guardar la macro. ¿Almacenamiento lleno?");
         }
         refreshPanel();
+    }
+
+    private void openEditor(String id, boolean isNew) {
+        try {
+            Intent i = new Intent(this, EditorActivity.class);
+            i.putExtra(EditorActivity.EXTRA_ID, id);
+            i.putExtra(EditorActivity.EXTRA_NEW, isNew);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            startActivity(i);
+        } catch (Exception e) {
+            AppLog.d("No se pudo abrir el editor: " + e);
+            toast("Guardada. Abrí Macro Toques para ponerle nombre.");
+        }
     }
 
     private void removeCapture() {
@@ -533,6 +647,8 @@ public class MacroService extends AccessibilityService {
         closeList();
         state = State.PLAYING;
         playMacro = m;
+        AppLog.d("PLAY '" + m.name + "' gestos=" + m.gestures.size() + " x" + m.speed
+                + " rep=" + (m.repeat == 0 ? "inf" : m.repeat));
         playLoop = 0;
         final int token = ++playToken;
         DisplayMetrics dm = screenMetrics();
@@ -572,7 +688,7 @@ public class MacroService extends AccessibilityService {
 
     private void playGesture(int token, Macro.Gesture g) {
         if (token != playToken || state != State.PLAYING) return;
-        GestureDescription gd = buildGesture(g, scaleX, scaleY);
+        GestureDescription gd = buildGesture(g, scaleX, scaleY, playMacro.speed);
         GestureResultCallback cb = new GestureResultCallback() {
             @Override
             public void onCompleted(GestureDescription d) {
@@ -581,6 +697,7 @@ public class MacroService extends AccessibilityService {
 
             @Override
             public void onCancelled(GestureDescription d) {
+                AppLog.d("PLAY gesto #" + (playIndex + 1) + " cancelado por el sistema");
                 next(); // p. ej. si tocaste la pantalla: seguimos con el siguiente
             }
 
@@ -592,17 +709,19 @@ public class MacroService extends AccessibilityService {
         };
         boolean ok = gd != null && dispatchGesture(gd, cb, null);
         if (!ok) {
+            AppLog.d("PLAY dispatchGesture devolvió false en gesto #" + (playIndex + 1));
             playIndex++;
             scheduleNext(token);
         }
     }
 
     public void stopPlayback() {
-        playToken++;
-        h.removeCallbacksAndMessages(null);
-        if (state == State.PLAYING) state = State.IDLE;
+        playToken++; // los callbacks pendientes ven el token viejo y no hacen nada
+        if (state == State.PLAYING) {
+            state = State.IDLE;
+            AppLog.d("PLAY detenida");
+        }
         playMacro = null;
-        if (state == State.RECORDING && passingThrough) restoreCapture();
         refreshPanel();
     }
 
@@ -614,7 +733,8 @@ public class MacroService extends AccessibilityService {
     // Utilidades
     // =====================================================================
 
-    private GestureDescription buildGesture(Macro.Gesture g, float sx, float sy) {
+    /** speed escala también la duración del gesto (mínimo 20 ms). */
+    private GestureDescription buildGesture(Macro.Gesture g, float sx, float sy, float speed) {
         if (g.points.isEmpty()) return null;
         DisplayMetrics dm = screenMetrics();
         Path p = new Path();
@@ -626,7 +746,7 @@ public class MacroService extends AccessibilityService {
             else p.lineTo(x, y);
         }
         long max = GestureDescription.getMaxGestureDuration();
-        long dur = Math.max(1, Math.min(max, g.duration()));
+        long dur = Math.max(20, Math.min(max, (long) (g.duration() / Math.max(0.05f, speed))));
         return new GestureDescription.Builder()
                 .addStroke(new GestureDescription.StrokeDescription(p, 0, dur))
                 .build();

@@ -9,14 +9,12 @@ import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Bundle;
 import android.provider.Settings;
-import android.text.InputType;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.BaseAdapter;
 import android.widget.Button;
-import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.TextView;
@@ -47,6 +45,7 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         store = new MacroStore(this);
+        AppLog.init(this);
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -69,7 +68,11 @@ public class MainActivity extends Activity {
         btnImport.setText("Importar");
         btnImport.setOnClickListener(v -> startImport());
         row.addView(btnPanel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        Button btnLog = new Button(this);
+        btnLog.setText("Registro");
+        btnLog.setOnClickListener(v -> showLog());
         row.addView(btnImport, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        row.addView(btnLog, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         root.addView(row);
 
         TextView header = new TextView(this);
@@ -88,13 +91,18 @@ public class MainActivity extends Activity {
         ListView list = new ListView(this);
         adapter = new MacroAdapter();
         list.setAdapter(adapter);
-        list.setOnItemClickListener((p, v, pos, id) -> showOptions(macros.get(pos)));
+        list.setOnItemClickListener((p, v, pos, id) -> openEditor(macros.get(pos)));
+        list.setOnItemLongClickListener((p, v, pos, id) -> {
+            showOptions(macros.get(pos));
+            return true;
+        });
         root.addView(list, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         TextView help = new TextView(this);
         help.setTextSize(12);
         help.setTextColor(Color.GRAY);
-        help.setText("Panel: ⠿ mover · ● grabar/■ parar · ▶ reproducir el perfil elegido · ☰ elegir perfil · ✕ ocultar.\n"
+        help.setText("Tocá un perfil para editarlo; mantenelo presionado para más opciones.\n"
+                + "Panel: ⠿ mover · ● grabar/■ parar · ▶ reproducir el perfil elegido · ☰ elegir perfil · ✕ ocultar.\n"
                 + "Durante la reproducción, Volumen ‑ la detiene.\n"
                 + "Si Android no deja activar el servicio (\"configuración restringida\"): Ajustes › Apps › Macro Toques › ⋮ › Permitir configuración restringida.");
         help.setPadding(0, dp(8), 0, 0);
@@ -146,13 +154,13 @@ public class MainActivity extends Activity {
     // ---------------------------------------------------------------------
 
     private void showOptions(Macro m) {
-        String[] opts = {"▶ Reproducir", "Configurar (nombre, repeticiones, velocidad)", "Usar en el panel", "Duplicar", "Exportar a archivo", "Eliminar"};
+        String[] opts = {"▶ Reproducir", "Editar (nombre, repeticiones, velocidad)", "Usar en el panel", "Duplicar", "Exportar a archivo", "Eliminar"};
         new AlertDialog.Builder(this)
                 .setTitle(m.name)
                 .setItems(opts, (d, which) -> {
                     switch (which) {
                         case 0: play(m); break;
-                        case 1: edit(m); break;
+                        case 1: openEditor(m); break;
                         case 2:
                             store.setSelectedId(m.id);
                             toast("Elegido para ▶ del panel");
@@ -181,45 +189,38 @@ public class MainActivity extends Activity {
         moveTaskToBack(true);
     }
 
-    private void edit(Macro m) {
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(20), dp(8), dp(20), 0);
-
-        EditText name = field(box, "Nombre", m.name, InputType.TYPE_CLASS_TEXT);
-        EditText repeat = field(box, "Repeticiones (0 = infinito)", String.valueOf(m.repeat), InputType.TYPE_CLASS_NUMBER);
-        EditText speed = field(box, "Velocidad (1 = normal, 2 = el doble de rápido)", Macro.trimFloat(m.speed),
-                InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
-        EditText pause = field(box, "Pausa entre repeticiones (ms)", String.valueOf(m.loopDelayMs), InputType.TYPE_CLASS_NUMBER);
-
-        new AlertDialog.Builder(this)
-                .setTitle("Configurar perfil")
-                .setView(box)
-                .setPositiveButton("Guardar", (d, w) -> {
-                    String n = name.getText().toString().trim();
-                    if (!TextUtils.isEmpty(n)) m.name = n;
-                    m.repeat = Math.max(0, parseInt(repeat.getText().toString(), m.repeat));
-                    float sp = parseFloat(speed.getText().toString().replace(',', '.'), m.speed);
-                    m.speed = Math.max(0.1f, Math.min(20f, sp));
-                    m.loopDelayMs = Math.max(0, parseInt(pause.getText().toString(), (int) m.loopDelayMs));
-                    if (!store.save(m)) toast("Error al guardar");
-                    refresh();
-                })
-                .setNegativeButton("Cancelar", null)
-                .show();
+    private void openEditor(Macro m) {
+        Intent i = new Intent(this, EditorActivity.class);
+        i.putExtra(EditorActivity.EXTRA_ID, m.id);
+        startActivity(i);
     }
 
-    private EditText field(LinearLayout box, String label, String value, int type) {
-        TextView l = new TextView(this);
-        l.setText(label);
-        l.setPadding(0, dp(10), 0, 0);
-        box.addView(l);
-        EditText e = new EditText(this);
-        e.setInputType(type);
-        e.setText(value);
-        e.setSingleLine(true);
-        box.addView(e);
-        return e;
+    private void showLog() {
+        TextView tv = new TextView(this);
+        tv.setTextIsSelectable(true);
+        tv.setTextSize(11);
+        tv.setTypeface(Typeface.MONOSPACE);
+        tv.setPadding(dp(14), dp(8), dp(14), dp(8));
+        String txt = AppLog.dump();
+        tv.setText(txt);
+        android.widget.ScrollView sv = new android.widget.ScrollView(this);
+        sv.addView(tv);
+        sv.post(() -> sv.fullScroll(View.FOCUS_DOWN));
+        new AlertDialog.Builder(this)
+                .setTitle("Registro de diagnóstico")
+                .setView(sv)
+                .setPositiveButton("Copiar", (d, w) -> {
+                    android.content.ClipboardManager cm =
+                            (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                    cm.setPrimaryClip(android.content.ClipData.newPlainText("registro", txt));
+                    toast("Registro copiado");
+                })
+                .setNeutralButton("Borrar", (d, w) -> {
+                    AppLog.clear();
+                    toast("Registro borrado");
+                })
+                .setNegativeButton("Cerrar", null)
+                .show();
     }
 
     private void duplicate(Macro m) {
@@ -346,22 +347,6 @@ public class MainActivity extends Activity {
             title.setTypeface(sel ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
             sub.setText(m.summary());
             return row;
-        }
-    }
-
-    private static int parseInt(String s, int def) {
-        try {
-            return Integer.parseInt(s.trim());
-        } catch (Exception e) {
-            return def;
-        }
-    }
-
-    private static float parseFloat(String s, float def) {
-        try {
-            return Float.parseFloat(s.trim());
-        } catch (Exception e) {
-            return def;
         }
     }
 
