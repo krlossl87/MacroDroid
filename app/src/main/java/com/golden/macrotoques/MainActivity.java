@@ -4,6 +4,10 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ComponentName;
 import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.net.Uri;
@@ -26,16 +30,25 @@ import org.json.JSONObject;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 public class MainActivity extends Activity {
 
     private static final int REQ_EXPORT = 1;
     private static final int REQ_IMPORT = 2;
+    public static final String EXTRA_CLEAN_SUMMARY = "clean_summary";
+    private static final String PREFS_CLEAN = "limpieza";
+    private static final String KEY_EXCLUDED = "excluidas";
+    private static final String STATE_AUTO_OPENED = "auto_abierto";
 
     private MacroStore store;
     private TextView status;
-    private Button btnService, btnPanel;
+    private Button btnService, btnPanel, btnClean, btnRestricted;
+    /** Ya mandamos al usuario a Accesibilidad en esta apertura (para no hacerlo en bucle). */
+    private boolean autoOpened;
     private final List<Macro> macros = new ArrayList<>();
     private MacroAdapter adapter;
     private TextView empty;
@@ -46,6 +59,7 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         store = new MacroStore(this);
         AppLog.init(this);
+        if (savedInstanceState != null) autoOpened = savedInstanceState.getBoolean(STATE_AUTO_OPENED);
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -59,6 +73,12 @@ public class MainActivity extends Activity {
         btnService = new Button(this);
         btnService.setOnClickListener(v -> openAccessibilitySettings());
         root.addView(btnService);
+
+        btnRestricted = new Button(this);
+        btnRestricted.setText("¿El interruptor está gris? Permitir configuración restringida");
+        btnRestricted.setAllCaps(false);
+        btnRestricted.setOnClickListener(v -> openRestrictedSettingsHelp());
+        root.addView(btnRestricted);
 
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
@@ -74,6 +94,11 @@ public class MainActivity extends Activity {
         row.addView(btnImport, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         row.addView(btnLog, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         root.addView(row);
+
+        btnClean = new Button(this);
+        btnClean.setText("🧹 Limpiar caché de apps");
+        btnClean.setOnClickListener(v -> startCleanFlow());
+        root.addView(btnClean);
 
         TextView header = new TextView(this);
         header.setText("Perfiles guardados");
@@ -103,18 +128,39 @@ public class MainActivity extends Activity {
         help.setTextColor(Color.GRAY);
         help.setText("Tocá un perfil para editarlo; mantenelo presionado para más opciones.\n"
                 + "Panel: ⠿ mover · ● grabar/■ parar · ▶ reproducir el perfil elegido · ☰ elegir perfil · ✕ ocultar.\n"
-                + "Durante la reproducción, Volumen ‑ la detiene.\n"
+                + "Durante la reproducción o la limpieza, Volumen ‑ la detiene.\n"
                 + "Si Android no deja activar el servicio (\"configuración restringida\"): Ajustes › Apps › Macro Toques › ⋮ › Permitir configuración restringida.");
         help.setPadding(0, dp(8), 0, 0);
         root.addView(help);
 
         setContentView(root);
+        handleCleanSummary(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleCleanSummary(intent);
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        out.putBoolean(STATE_AUTO_OPENED, autoOpened);
     }
 
     @Override
     protected void onResume() {
         super.onResume();
         refresh();
+        // A prueba de tontos: si el servicio está apagado, llevar directo a activarlo (una vez por apertura).
+        if (MacroService.get() == null && !autoOpened) {
+            autoOpened = true;
+            status.postDelayed(() -> {
+                if (MacroService.get() == null && !isFinishing()) openAccessibilitySettings();
+            }, 400);
+        }
     }
 
     private void refresh() {
@@ -123,6 +169,8 @@ public class MainActivity extends Activity {
         status.setTextColor(on ? 0xFF15803D : 0xFFB45309);
         btnService.setText(on ? "Ajustes de accesibilidad" : "Activar servicio de accesibilidad");
         btnPanel.setEnabled(on);
+        btnClean.setEnabled(on);
+        btnRestricted.setVisibility(on ? View.GONE : View.VISIBLE);
         btnPanel.setText(on && MacroService.get().isPanelVisible() ? "Ocultar panel" : "Mostrar panel");
 
         macros.clear();
@@ -132,15 +180,158 @@ public class MainActivity extends Activity {
     }
 
     private void openAccessibilitySettings() {
-        Intent i = new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS);
-        // En algunos equipos esto abre directo el detalle del servicio
-        Bundle b = new Bundle();
         String comp = new ComponentName(this, MacroService.class).flattenToString();
-        b.putString(":settings:fragment_args_key", comp);
-        i.putExtra(":settings:fragment_args_key", comp);
-        i.putExtra(":settings:show_fragment_args", b);
-        startActivity(i);
-        Toast.makeText(this, "Buscá \"Macro Toques\" y activalo", Toast.LENGTH_LONG).show();
+        // 1) Ficha directa del servicio. Android la reserva a apps del sistema, pero algunos
+        //    equipos la dejan abrir: se intenta y, si no, se sigue con el plan B.
+        try {
+            Intent d = new Intent("android.settings.ACCESSIBILITY_DETAILS_SETTINGS");
+            d.putExtra(Intent.EXTRA_COMPONENT_NAME, comp);
+            d.addFlags(Intent.FLAG_ACTIVITY_NO_HISTORY);
+            startActivity(d);
+            AppLog.d("Activación: abrí la ficha directa del servicio");
+            toastLong("Activá el interruptor de Macro Toques");
+            return;
+        } catch (Exception e) {
+            AppLog.d("Activación: ficha directa no permitida (" + e.getClass().getSimpleName() + "), uso la lista");
+        }
+        // 2) Lista de accesibilidad con Macro Toques resaltado (en los equipos que lo soportan).
+        try {
+            Intent i = new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS);
+            Bundle b = new Bundle();
+            b.putString(":settings:fragment_args_key", comp);
+            i.putExtra(":settings:fragment_args_key", comp);
+            i.putExtra(":settings:show_fragment_args", b);
+            startActivity(i);
+        } catch (Exception e) {
+            toast("No se pudo abrir Accesibilidad. Abrila desde Ajustes.");
+            return;
+        }
+        boolean samsung = "samsung".equalsIgnoreCase(android.os.Build.MANUFACTURER);
+        toastLong(samsung
+                ? "Tocá «Aplicaciones instaladas» › Macro Toques › activar"
+                : "Tocá «Macro Toques» y activalo");
+    }
+
+    /** Android 13+: las apps instaladas desde APK tienen la accesibilidad bloqueada hasta permitirla. */
+    private void openRestrictedSettingsHelp() {
+        try {
+            Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.fromParts("package", getPackageName(), null));
+            startActivity(i);
+            toastLong("Tocá ⋮ (arriba a la derecha) › Permitir configuración restringida. Después volvé.");
+            autoOpened = false; // al volver, te llevo de nuevo a Accesibilidad
+        } catch (Exception e) {
+            toast("Ajustes › Apps › Macro Toques › ⋮ › Permitir configuración restringida");
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // Limpieza de caché
+    // ---------------------------------------------------------------------
+
+    private void handleCleanSummary(Intent intent) {
+        if (intent == null) return;
+        String summary = intent.getStringExtra(EXTRA_CLEAN_SUMMARY);
+        if (summary == null) return;
+        intent.removeExtra(EXTRA_CLEAN_SUMMARY);
+        new AlertDialog.Builder(this)
+                .setTitle("🧹 Limpieza terminada")
+                .setMessage(summary)
+                .setPositiveButton("Listo", null)
+                .show();
+    }
+
+    private void startCleanFlow() {
+        MacroService s = MacroService.get();
+        if (s == null) {
+            openAccessibilitySettings();
+            return;
+        }
+        if (s.isBusy()) {
+            toast("Ya hay una grabación, reproducción o limpieza en curso");
+            return;
+        }
+        toast("Buscando apps…");
+        new Thread(() -> {
+            List<CacheCleaner.Target> apps = loadUserApps();
+            runOnUiThread(() -> {
+                if (!isFinishing()) showCleanPicker(apps);
+            });
+        }).start();
+    }
+
+    /** Apps instaladas por el usuario, ordenadas por nombre, sin las que nunca hay que tocar. */
+    private List<CacheCleaner.Target> loadUserApps() {
+        PackageManager pm = getPackageManager();
+        Set<String> never = neverTouch(pm);
+        List<CacheCleaner.Target> out = new ArrayList<>();
+        for (ApplicationInfo ai : pm.getInstalledApplications(0)) {
+            boolean system = (ai.flags & ApplicationInfo.FLAG_SYSTEM) != 0;
+            if (!CleanRules.shouldClean(ai.packageName, system, never, null)) continue;
+            String label = String.valueOf(pm.getApplicationLabel(ai));
+            out.add(new CacheCleaner.Target(ai.packageName, label));
+        }
+        Collections.sort(out, (a, b) -> a.label.compareToIgnoreCase(b.label));
+        return out;
+    }
+
+    /** Esta app, el launcher por defecto y el teclado por defecto. */
+    private Set<String> neverTouch(PackageManager pm) {
+        Set<String> s = new HashSet<>();
+        s.add(getPackageName());
+        try {
+            Intent home = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME);
+            ResolveInfo ri = pm.resolveActivity(home, PackageManager.MATCH_DEFAULT_ONLY);
+            if (ri != null && ri.activityInfo != null) s.add(ri.activityInfo.packageName);
+        } catch (Exception ignored) {
+        }
+        try {
+            String ime = Settings.Secure.getString(getContentResolver(), Settings.Secure.DEFAULT_INPUT_METHOD);
+            ComponentName c = ime == null ? null : ComponentName.unflattenFromString(ime);
+            if (c != null) s.add(c.getPackageName());
+        } catch (Exception ignored) {
+        }
+        return s;
+    }
+
+    private void showCleanPicker(List<CacheCleaner.Target> apps) {
+        if (apps.isEmpty()) {
+            toast("No encontré apps instaladas por vos");
+            return;
+        }
+        SharedPreferences prefs = getSharedPreferences(PREFS_CLEAN, MODE_PRIVATE);
+        Set<String> excluded = new HashSet<>(prefs.getStringSet(KEY_EXCLUDED, new HashSet<>()));
+        String[] names = new String[apps.size()];
+        boolean[] checked = new boolean[apps.size()];
+        for (int i = 0; i < apps.size(); i++) {
+            names[i] = apps.get(i).label;
+            checked[i] = !excluded.contains(apps.get(i).pkg);
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Apps a limpiar (desmarcá las que no)")
+                .setMultiChoiceItems(names, checked, (d, which, isChecked) -> checked[which] = isChecked)
+                .setPositiveButton("Empezar", (d, w) -> {
+                    Set<String> newExcl = new HashSet<>();
+                    List<CacheCleaner.Target> sel = new ArrayList<>();
+                    for (int i = 0; i < apps.size(); i++) {
+                        if (checked[i]) sel.add(apps.get(i));
+                        else newExcl.add(apps.get(i).pkg);
+                    }
+                    prefs.edit().putStringSet(KEY_EXCLUDED, newExcl).apply();
+                    if (sel.isEmpty()) {
+                        toast("No marcaste ninguna app");
+                        return;
+                    }
+                    MacroService s = MacroService.get();
+                    if (s == null || !s.startCacheClean(sel)) {
+                        toast("El servicio no está listo. Probá de nuevo.");
+                        return;
+                    }
+                    toast("Limpiando " + sel.size() + " apps… (Volumen ‑ para detener)");
+                    moveTaskToBack(true);
+                })
+                .setNegativeButton("Cancelar", null)
+                .show();
     }
 
     private void togglePanel() {
@@ -356,5 +547,10 @@ public class MainActivity extends Activity {
 
     private void toast(String s) {
         Toast.makeText(this, s, Toast.LENGTH_SHORT).show();
+    }
+
+    /** Toast largo (Android lo muestra ~3,5 s). */
+    private void toastLong(String s) {
+        Toast.makeText(this, s, Toast.LENGTH_LONG).show();
     }
 }

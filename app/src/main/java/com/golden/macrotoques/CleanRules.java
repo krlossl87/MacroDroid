@@ -28,9 +28,12 @@ public final class CleanRules {
             "borrar cache", "limpiar cache", "eliminar cache", "vaciar cache",
             "borrar memoria cache", "limpiar memoria cache", "clear cache"};
 
-    /** Botón de confirmación del diálogo de "Forzar detención". */
-    public static final String[] CONFIRM = {
-            "aceptar", "ok", "forzar detencion", "forzar cierre", "detener", "force stop"};
+    /**
+     * Botón de confirmación del diálogo de "Forzar detención" (respaldo: primero se busca
+     * android:id/button1). No incluye "forzar detención" porque coincidiría con el botón
+     * de la barra que queda debajo del diálogo.
+     */
+    public static final String[] CONFIRM = {"aceptar", "ok", "detener", "si"};
 
     public static String normalize(CharSequence s) {
         if (s == null) return "";
@@ -47,6 +50,22 @@ public final class CleanRules {
         String n = normalize(text);
         if (n.isEmpty()) return false;
         for (String c : candidates) if (n.equals(c)) return true;
+        return false;
+    }
+
+    /**
+     * ¿El texto de pantalla corresponde al nombre de la app? Sirve para confirmar que la ficha
+     * abierta es la de esta app y no la anterior. Acepta títulos recortados con "…".
+     */
+    public static boolean labelMatches(CharSequence screenText, String label) {
+        String s = normalize(screenText);
+        String l = normalize(label);
+        if (s.isEmpty() || l.isEmpty()) return false;
+        if (s.equals(l)) return true;
+        if (s.endsWith("…") || s.endsWith("...")) {
+            String head = s.replaceAll("(…|\\.\\.\\.)$", "").trim();
+            return head.length() >= 3 && l.startsWith(head);
+        }
         return false;
     }
 

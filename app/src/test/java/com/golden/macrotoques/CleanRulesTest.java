@@ -32,6 +32,12 @@ public class CleanRulesTest {
         check("Borrar datos NO es CLEAR_CACHE", !CleanRules.matchesAny("Borrar datos", CleanRules.CLEAR_CACHE));
         check("Aceptar es CONFIRM", CleanRules.matchesAny("ACEPTAR", CleanRules.CONFIRM));
         check("Cancelar NO es CONFIRM", !CleanRules.matchesAny("Cancelar", CleanRules.CONFIRM));
+        check("el botón de la barra NO es CONFIRM",
+                !CleanRules.matchesAny("Forzar detención", CleanRules.CONFIRM));
+        check("labelMatches: igual", CleanRules.labelMatches("Spotify", "spotify"));
+        check("labelMatches: título recortado con …", CleanRules.labelMatches("Mercado Pa…", "Mercado Pago"));
+        check("labelMatches: otro nombre no", !CleanRules.labelMatches("Netflix", "Spotify"));
+        check("labelMatches: texto corto no", !CleanRules.labelMatches("M", "Mercado Pago"));
 
         Set<String> never = new HashSet<>();
         never.add("com.golden.macrotoques");

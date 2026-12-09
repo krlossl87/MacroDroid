@@ -45,7 +45,7 @@ public class MacroService extends AccessibilityService {
         return instance;
     }
 
-    private enum State {IDLE, RECORDING, PLAYING}
+    private enum State {IDLE, RECORDING, PLAYING, CLEANING}
 
     private final Handler h = new Handler(Looper.getMainLooper());
     private WindowManager wm;
@@ -74,6 +74,10 @@ public class MacroService extends AccessibilityService {
     private int playToken;
     private float scaleX = 1f, scaleY = 1f;
 
+    // ---- limpieza de caché ----
+    private CacheCleaner cleaner;
+    private String cleanStatus;
+
     @Override
     protected void onServiceConnected() {
         super.onServiceConnected();
@@ -87,7 +91,7 @@ public class MacroService extends AccessibilityService {
 
     @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
-        // No se usa: no leemos el contenido de otras apps.
+        // No se usa: la limpieza de caché sondea la pantalla por su cuenta (CacheCleaner).
     }
 
     @Override
@@ -109,6 +113,7 @@ public class MacroService extends AccessibilityService {
 
     private void cleanup() {
         stopPlayback();
+        if (cleaner != null) cleaner.cancel();
         removeCapture();
         closeList();
         if (panel != null && panel.isAttachedToWindow()) wm.removeView(panel);
@@ -125,7 +130,57 @@ public class MacroService extends AccessibilityService {
             }
             return true;
         }
+        if (state == State.CLEANING && event.getKeyCode() == KeyEvent.KEYCODE_VOLUME_DOWN) {
+            if (event.getAction() == KeyEvent.ACTION_DOWN && cleaner != null) cleaner.cancel();
+            return true;
+        }
         return false;
+    }
+
+    // =====================================================================
+    // Limpieza de caché
+    // =====================================================================
+
+    /** Llamado desde la app: limpia la caché de estas apps, una por una. */
+    public boolean startCacheClean(java.util.List<CacheCleaner.Target> targets) {
+        if (state != State.IDLE || targets == null || targets.isEmpty()) return false;
+        closeList();
+        state = State.CLEANING;
+        cleaner = new CacheCleaner(this, h, targets, new CacheCleaner.Listener() {
+            @Override
+            public void onProgress(int index, int total, CacheCleaner.Target t) {
+                cleanStatus = "🧹 " + (index + 1) + "/" + total + " " + t.label + "  (Vol‑ para)";
+                refreshPanel();
+            }
+
+            @Override
+            public void onFinished(String summary) {
+                state = State.IDLE;
+                cleaner = null;
+                cleanStatus = null;
+                refreshPanel();
+                try {
+                    Intent i = new Intent(MacroService.this, MainActivity.class);
+                    i.putExtra(MainActivity.EXTRA_CLEAN_SUMMARY, summary);
+                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP
+                            | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                    startActivity(i);
+                } catch (Exception e) {
+                    AppLog.d("No se pudo abrir el resumen: " + e);
+                    toast("Limpieza terminada. Mirá el Registro en la app.");
+                }
+            }
+        });
+        // Pequeña demora para que la app pase a segundo plano antes de empezar.
+        h.postDelayed(() -> {
+            if (cleaner != null && state == State.CLEANING) cleaner.start();
+        }, 600);
+        refreshPanel();
+        return true;
+    }
+
+    public void cancelCacheClean() {
+        if (cleaner != null) cleaner.cancel();
     }
 
     // =====================================================================
@@ -196,6 +251,7 @@ public class MacroService extends AccessibilityService {
         btnHide.setOnClickListener(v -> {
             if (state == State.RECORDING) stopRecording();
             stopPlayback();
+            cancelCacheClean();
             hidePanel();
             toast("Panel oculto. Abrí Macro Toques para mostrarlo de nuevo.");
         });
@@ -259,10 +315,12 @@ public class MacroService extends AccessibilityService {
         if (panel == null) return;
         btnRec.setText(state == State.RECORDING ? "■" : "●");
         btnPlay.setText(state == State.PLAYING ? "■" : "▶");
-        btnRec.setAlpha(state == State.PLAYING ? 0.3f : 1f);
-        btnPlay.setAlpha(state == State.RECORDING ? 0.3f : 1f);
+        btnRec.setAlpha(state == State.PLAYING || state == State.CLEANING ? 0.3f : 1f);
+        btnPlay.setAlpha(state == State.RECORDING || state == State.CLEANING ? 0.3f : 1f);
         String txt;
-        if (state == State.RECORDING) {
+        if (state == State.CLEANING) {
+            txt = cleanStatus != null ? cleanStatus : "🧹 Preparando limpieza…";
+        } else if (state == State.RECORDING) {
             txt = "● Grabando… (" + (recMacro == null ? 0 : recMacro.gestures.size()) + ")";
         } else if (state == State.PLAYING && playMacro != null) {
             String rep = playMacro.repeat == 0 ? "∞" : String.valueOf(playMacro.repeat);

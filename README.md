@@ -14,9 +14,18 @@ Java puro, sin dependencias. minSdk 24 (Android 7) · targetSdk 34.
 
 ## Primer uso
 1. Instalá el APK (permitir "fuentes desconocidas").
-2. Abrí la app → *Activar servicio de accesibilidad* → Macro Toques → activar.
-   - Android 13+: si aparece "configuración restringida", ir a Ajustes › Apps › Macro Toques › ⋮ › *Permitir configuración restringida* y reintentar.
+2. Abrí la app: si el servicio está apagado, te lleva sola a Accesibilidad. En Samsung: *Aplicaciones instaladas* › Macro Toques › activar.
+   - Android 13+: si el interruptor está gris ("configuración restringida"), tocá en la app *¿El interruptor está gris?* (o Ajustes › Apps › Macro Toques › ⋮ › *Permitir configuración restringida*) y reintentá.
+   - Al actualizar desde la 1.1, Android puede apagar el servicio porque ahora pide leer la pantalla: volvé a activarlo.
 3. Aparece el panel flotante.
+
+## Limpiar caché de apps (v1.2)
+Botón **🧹 Limpiar caché de apps** → marcá las apps (se recuerdan las que desmarques) → *Empezar*.
+Para cada app abre su ficha en Ajustes y toca **Forzar detención → Aceptar → Almacenamiento → Borrar caché**, sin coordenadas: busca los botones por su texto (español o inglés).
+- Solo apps instaladas por vos. Nunca toca las del sistema, esta app, el launcher ni el teclado.
+- **Volumen ‑** cancela. Al terminar muestra cuántas limpió y cuáles fallaron (detalle en *Registro*).
+- Si Samsung cambia los textos en una actualización, los textos a buscar están en `CleanRules.java`.
+- Tests de las reglas (sin Android): `javac -encoding UTF-8 -d out app/src/main/java/com/golden/macrotoques/CleanRules.java app/src/test/java/com/golden/macrotoques/CleanRulesTest.java && java -cp out com.golden.macrotoques.CleanRulesTest`
 
 ## Panel flotante
 | Botón | Acción |
@@ -27,7 +36,7 @@ Java puro, sin dependencias. minSdk 24 (Android 7) · targetSdk 34.
 | ☰ | elegir perfil |
 | ✕ | ocultar panel |
 
-**Volumen ‑** detiene una reproducción en curso.
+**Volumen ‑** detiene una reproducción o una limpieza en curso.
 
 ## En la app
 Tocá un perfil para: reproducir, configurar (nombre, repeticiones —0 = infinito—, velocidad, pausa entre repeticiones), duplicar, exportar a `.json` o eliminar. *Importar* carga `.json` exportados (sirve para pasar perfiles entre teléfonos).
