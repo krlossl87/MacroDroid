@@ -1,0 +1,32 @@
+name: Build APK
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Compilar APK
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+      - name: Publicar APK en Releases ("cache-cleaner")
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk CacheCleaner.apk
+          gh release delete cache-cleaner --yes --cleanup-tag || true
+          gh release create cache-cleaner CacheCleaner.apk --target "$GITHUB_SHA" \
+            --title "Cache Cleaner (build ${{ github.run_number }})" \
+            --notes "APK de Cache Cleaner. Se instala encima de la versión anterior (firma fija)."

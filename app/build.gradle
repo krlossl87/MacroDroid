@@ -1,0 +1,43 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.golden.cachecleaner'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'com.golden.cachecleaner'
+        minSdk 26
+        targetSdk 34
+        versionCode 1
+        versionName '1.0'
+    }
+
+    // Clave fija en el repo: así cada APK nuevo se instala ENCIMA del anterior.
+    // (Con la clave debug que genera GitHub en cada build, Android rechaza la actualización.)
+    signingConfigs {
+        fija {
+            storeFile file('cachecleaner.jks')
+            storePassword 'cachecleaner'
+            keyAlias 'cachecleaner'
+            keyPassword 'cachecleaner'
+        }
+    }
+
+    buildTypes {
+        debug {
+            signingConfig signingConfigs.fija
+        }
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.fija
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+// Sin dependencias: solo APIs del framework de Android.

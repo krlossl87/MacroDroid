@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Cache Cleaner</string>
+    <string name="a11y_desc">Abre la ficha de cada app en Ajustes y toca Forzar detención, Almacenamiento y Borrar caché por vos. Lee la pantalla de Ajustes solo para encontrar esos botones; no guarda ni envía lo que ve.</string>
+</resources>
