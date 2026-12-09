@@ -33,3 +33,15 @@ jobs:
           cp app/build/outputs/apk/debug/app-debug.apk MacroToques.apk
           gh release delete latest --yes --cleanup-tag || true
           gh release create latest MacroToques.apk --title "Macro Toques (build ${{ github.run_number }})" --notes "APK compilado automáticamente desde main."
+      - name: Publicar APK de prueba (ramas que no son main)
+        if: github.ref != 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          TAG="prueba-${BRANCH//\//-}"
+          cp app/build/outputs/apk/debug/app-debug.apk "MacroToques-$TAG.apk"
+          gh release delete "$TAG" --yes --cleanup-tag || true
+          gh release create "$TAG" "MacroToques-$TAG.apk" --prerelease --target "$GITHUB_SHA" \
+            --title "Macro Toques PRUEBA: $BRANCH (build ${{ github.run_number }})" \
+            --notes "APK de prueba de la rama $BRANCH. No es la versión estable (esa es 'latest')."
